@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Роза для тебя</title>
+<meta name="robots" content="noindex,nofollow">
+<meta name="claude:search" content="Анимированная тёмно-бордовая роза из светящихся букв. Она вырастает и раскрывается на чёрном фоне, в конце появляется подпись. Розу можно крутить и приближать, лепестки и листья можно потрогать.">
+<script>
+/* ============ ЭТО МОЖНО МЕНЯТЬ (Блокнотом) ============ */
+const ПОДПИСЬ   = "Эта роза — для той самой, с кем можно провести самые невероятные дни, вечера и ночи напролёт, и той, кто занимает важное место в моей жизни ♥";   // появляется в конце
+const ЛЕПЕСТКИ  = "самой красивой ♥ ";   // слова, из которых сложены лепестки
+/* ====================================================== */
+</script>
+<style>
+:root{--line:#1d2a26;--dim:#59605f;--txt:#c9cfcd;--grn:#6fd39a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#030204;overflow:hidden;color:var(--txt)}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#panel{position:fixed;left:0;right:0;bottom:0;height:30%;min-height:190px;background:#05060af2;border-top:1px solid var(--line);
+ font:12px/1.65 Consolas,Menlo,"DejaVu Sans Mono",monospace;display:flex;flex-direction:column;transition:opacity 1.4s,transform 1.4s;pointer-events:none}
+#panel.off{opacity:0;transform:translateY(24px)}
+#head,#foot{display:flex;justify-content:space-between;gap:12px;padding:8px 16px;white-space:nowrap}
+#head{border-bottom:1px solid #14191b}#foot{border-top:1px solid #14191b;color:#8b9290}
+#head b{font-weight:400;color:#7cc7d6}#stat{color:var(--grn)}
+#code{flex:1;overflow:hidden;position:relative}
+#lines{position:absolute;left:0;right:0;bottom:8px}
+.l{white-space:pre;padding:0 16px;border-left:2px solid transparent;overflow:hidden}
+.l i{font-style:normal;display:inline-block;width:2.2em;margin-right:1.2em;text-align:right;color:#474d4d}
+.l.cur{background:#0c1b18;border-color:var(--grn)}
+.l.cur::after{content:"";display:inline-block;width:.55em;height:1.1em;background:var(--grn);vertical-align:-.2em}
+.k{color:#b18be8}.n{color:#a9e3b9}.s{color:#8fcf9b}.c{color:#6d7573}
+#bar{color:#9b7bd8}
+#msg{position:fixed;left:0;right:0;bottom:max(2.5vh,env(safe-area-inset-bottom));text-align:center;padding:0 20px;opacity:0;transition:opacity 2.4s;pointer-events:none}
+#msg.on{opacity:1}
+#msg p{margin:0 auto 10px;max-width:32em;font:italic clamp(18px,1.6vmin + 12px,28px)/1.35 Georgia,"Times New Roman",serif;color:#f0cdd2;text-wrap:balance}
+#hint{display:block;font:italic 15px/1.3 Georgia,serif;color:#b08a90;transition:opacity 1s}#hint.off{opacity:0}
+#msg button{font:14px/1 Georgia,serif;color:#b08a90;background:none;border:0;padding:12px 16px;cursor:pointer;pointer-events:none}
+#msg.on button{pointer-events:auto}#msg button:hover{color:#f0cdd2}
+#msg button:focus-visible{outline:1px solid #b08a90}
+@media (min-width:900px) and (min-aspect-ratio:1/1){
+ #panel{left:0;right:auto;top:0;height:auto;width:min(40%,600px);border-top:0;border-right:1px solid var(--line);font-size:13px}
+ #panel.off{transform:translateX(-24px)}
+ #lines{bottom:auto;top:14px}
+}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="panel" aria-hidden="true">
+ <div id="head"><span>rose.py &gt; <b id="fn"></b></span><span id="stat"></span></div>
+ <div id="code"><div id="lines"></div></div>
+ <div id="foot"><span id="bar"></span><span id="cnt"></span></div>
+</div>
+<div id="msg"><p id="mtext"></p><small id="hint">Потрогай лепестки и листья</small><button id="again">Ещё раз</button></div>
+
+<script>
+"use strict";
+window.onerror=()=>{const m=document.getElementById("msg");if(m&&!window.ok){document.getElementById("panel").style.display="none";document.getElementById("mtext").textContent="Этот браузер не смог показать розу. Открой файл в Edge, Chrome или Яндекс Браузере";m.className="on"}};
+const $=id=>document.getElementById(id), cv=$("cv");
+$("mtext").textContent=ПОДПИСЬ.replace(/♥/g,"♥\uFE0E");
+const gl=cv.getContext("webgl2",{antialias:false,alpha:false,powerPreference:"high-performance"});
+if(!gl){$("panel").remove();$("mtext").textContent="Открой, пожалуйста, в Chrome, Яндекс Браузере, Edge или Safari поновее";$("again").remove();$("msg").className="on";throw Error("no webgl2");}
+
+/* ---------- геометрия: поверхности, как в ролике ---------- */
+const NS=32,NV=36,PET=42,STEM=PET,LEAF=PET+1,SEP=PET+4,NP=PET+9,GOLD=Math.PI*(3-Math.sqrt(5));
+const G=new Float32Array(NP*NS*NV*4);
+const clamp=(x,a=0,b=1)=>x<a?a:x>b?b:x, lerp=(a,b,x)=>a+(b-a)*x,
+      smooth=(a,b,x)=>{x=clamp((x-a)/(b-a));return x*x*(3-2*x)};
+const {sin,cos,exp,abs,pow,PI,min,max,sqrt,floor,random,hypot}=Math;
+let o=0,sway=0;
+const EN=40,ED=.03,env=new Float32Array(EN),env2=new Float32Array(EN);   // низ цветка: наименьшая высота лепестков на каждом радиусе
+const under=r=>{const x=min(r/ED,EN-1.001),i=floor(x);return lerp(env2[i],env2[i+1],x-i)};
+function put(x,y,z,b){G[o++]=x+sway*smooth(-2.4,.6,y);G[o++]=y;G[o++]=z;G[o++]=b}
+const vs=[...Array(NV)].map((_,j)=>j/(NV-1)), lipV=vs.map(v=>smooth(.55,1,v)), shutV=vs.map(v=>smooth(.25,1,v)), openV=vs.map(v=>smooth(0,.3,v));
+const cupT=[...Array(PET)].map((_,p)=>vs.map(v=>1.45*exp(-v*lerp(15,4.6,pow(p/(PET-1),.8)))));
+const bend=new Float32Array(SEP),bendU=new Float32Array(SEP),twist=new Float32Array(SEP),twistU=new Float32Array(SEP),bendV=vs.map(v=>smooth(.02,.75,v));
+function pose(t){
+  const bloom=.16+.37*smooth(5.6,11.4,t), bl=bloom+.012*sin(1.6*t);
+  sway=.03*sin(.9*t); o=0; env.fill(.6);
+  for(let p=0;p<PET;p++){                                   // лепестки
+    const k=p/(PET-1),op=smooth(0,.55,bl-.45*(1-k)),lean=lerp(.02,.9,pow(k,1.35))*lerp(.2,1,op),
+      lk=lerp(.1,1.75,k)*op,sk=.62*sqrt(k)*(1-op),spread=lerp(1.75,.92,pow(k,.7)),cl=1-lean/1.6,cup=cupT[p];
+    for(let i=0;i<NS;i++){
+      const s=i/(NS-1)*2-1,step=lerp(.98,1.1,k)*(1-.5*pow(abs(s),3.4)+.05*k*exp(-s*s*22))/NV,ls=lk*(.72+.3*s*s),
+        az=p*GOLD+s*spread,sa=sin(az),ca=cos(az),rf=sin(5*s+9*k+.9*t);
+      let r=0,h=0;
+      for(let j=0;j<NV;j++){
+        const v=vs[j],a=lean+cl*cup[j]+lipV[j]*ls-shutV[j]*sk+bend[p]*bendV[j],tw=twist[p]*v*v,st=sin(tw),ct=cos(tw);
+        r+=sin(a)*step;h+=cos(a)*step;
+        const ru=rf*v*v*v*k,R=r*(1+.07*s)+.022*ru+.2*k*openV[j]*(1-op);
+        const y=h+.03*ru-.1*k,e=floor(abs(R)/ED);
+        if(e<EN&&y<env[e])env[e]=y;
+        put(R*(sa*ct+ca*st),y,R*(ca*ct-sa*st),2.8+1.9*k+.8*(1-v));
+      }}}
+  for(let i=0;i<EN;i++)env2[i]=min(env[max(0,i-1)],env[i],env[min(EN-1,i+1)]);
+  for(let i=0;i<NS;i++){                                    // стебель с утолщением под цветком
+    const a=(i/(NS-1)*2-1)*PI;
+    for(let j=0;j<NV;j++){const y=lerp(-1.95,-.085,pow(vs[j],.8)),r=.042+.075*smooth(-.34,-.17,y)-.03*smooth(-.15,-.085,y);
+      put(.16*sin(1.1*y)+.012*sin(.8*t)*y+r*sin(a),y,.05*cos(1.4*y)-.05+r*cos(a),-.7+1.5*vs[j]);}}
+  let lf=LEAF;
+  for(const [y0,hd,sz,lift,b] of [[-.78,1.3,.8,.5,1.7],[-1.1,-1.25,.88,.7,1.3],[-1.45,.7,.62,.62,.9]]){ // листья
+    const lb=bend[lf],lt=twist[lf];lf++;
+    for(let i=0;i<NS;i++){const s=i/(NS-1)*2-1;
+      for(let j=0;j<NV;j++){const u=vs[j],sh=sin(hd+lt*u),ch=cos(hd+lt*u);let w=.27*pow(max(0,sin(PI*pow(u,.75))),.85);w*=1+.1*abs((u*11)%1-.5);
+        const out=u+.05*abs(s)*(1-u),up=lift*sin(1.9*u)-.62*pow(u,2.6)+.3*w*abs(s)+.02*sin(1.3*t+4*u)+lb*u*u,sd=s*w;
+        put(sz*(out*sh+sd*ch)+.16*sin(1.1*y0),y0+sz*up,sz*(out*ch-sd*sh),b+.9*u);}}}
+  for(let q=0;q<5;q++){                                     // чашелистики
+    const a=q*2*PI/5+.3,sa=sin(a),ca=cos(a);
+    for(let i=0;i<NS;i++){const s=i/(NS-1)*2-1;
+      for(let j=0;j<NV;j++){const u=vs[j],w=.03*(1-u)+.105*pow(max(0,sin(PI*pow(u,.7))),.85),r=.075+.45*u,rr=hypot(r,s*w),
+          y=min(-.135+.16*sin(2.1*u)-(.06+.5*bloom)*u*u,under(rr)-.035-.05*u)-.02*s*s;
+        put(r*sa+s*w*ca,y,r*ca-s*w*sa,2.0+.7*u);}}}
+}
+
+/* ---------- раскладка букв по поверхностям (в раскрытом виде) ---------- */
+const CODE="def grow_petals(bloom, t): azimuth = turn + s * spread; radius = np.cumsum(np.sin(angle) * step); return np.stack([x, y, z]) ";
+const chars=[...new Set(ЛЕПЕСТКИ+CODE+"♥")].filter(c=>c!==" "), chIx=new Map(chars.map((c,i)=>[c,i]));
+const petTxt=[...ЛЕПЕСТКИ], codeTxt=[...CODE];
+pose(12);
+const at=(p,i,j)=>((p*NS+i)*NV+j)*4, dist=(a,b)=>hypot(G[a]-G[b],G[a+1]-G[b+1],G[a+2]-G[b+2]);
+const inst=[];
+for(let p=0;p<NP;p++){
+  const pet=p<PET,size=pet?.0335:p===STEM?.029:.029,txt=pet?petTxt:codeTxt,A=pet?NS:NV,B=pet?NV:NS,
+    P=pet?(a,b)=>at(p,a,b):(a,b)=>at(p,b,a);
+  const width=[];for(let a=0;a<A;a++){let w=0;for(let b=1;b<B;b++)w+=dist(P(a,b),P(a,b-1));width.push(w)}
+  const mw=max(...width),rows=max(2,floor(mw/(size*.86)));
+  let n=floor(random()*txt.length);
+  for(let r=0;r<rows;r++){
+    const b=(r+.5)/rows,fb=b*(B-1),b0=min(floor(fb),B-2),f=fb-b0,cum=[0];
+    for(let a=1;a<A;a++)cum.push(cum[a-1]+lerp(dist(P(a,b0),P(a-1,b0)),dist(P(a,b0+1),P(a-1,b0+1)),f));
+    const L=cum[A-1],cnt=floor(L/(size*.62));
+    for(let c=0,a=0;c<cnt;c++){
+      const ch=txt[n++%txt.length];if(ch===" ")continue;
+      const x=(c+.5)/cnt*L;while(a<A-2&&cum[a+1]<x)a++;
+      const fa=a+(x-cum[a])/(cum[a+1]-cum[a]||1),q=random();
+      if(!pet&&p!==STEM&&q>lerp(width[a],width[a+1],fa-a)*1.2/mw)continue;
+      const ua=fa/(A-1);
+      inst.push(p,pet?ua:b,pet?b:ua,random(),chIx.get(ch),size,0);
+    }}}
+const HOME=inst.length/7;
+for(let i=0;i<650;i++)inst.push(floor(PET*(.35+.65*random())),random(),.6+.4*random(),random(),random()<.25?chIx.get("♥"):floor(random()*chars.length),.034,1);
+const SLOTS=6,burst=new Float32Array(SLOTS*4).fill(-100);let slot=0;
+for(let i=0;i<SLOTS*22;i++)inst.push(i%SLOTS,random(),random(),random(),random()<.85?chIx.get("♥"):floor(random()*[...new Set(petTxt)].length),.03+.04*random(),2);
+// перемешиваем буквы: слабому устройству хватит первой части списка, и цветок всё равно покрыт ровно
+for(let i=HOME-1;i>0;i--){const j=floor(random()*(i+1));for(let c=0;c<7;c++){const a=i*7+c,b=j*7+c,x=inst[a];inst[a]=inst[b];inst[b]=x}}
+const DRIFT=inst.length/7-HOME;inst.unshift(...inst.splice(HOME*7));
+// уровни: доля букв, качество картинки, упрощённая сетка, тени и форма раз в N кадров
+const TIERS=[[1,1,0,1,1],[.6,.8,1,3,1],[.34,.6,1,6,2],[.2,.45,1,12,2]];let tier=0,frame=0;
+
+/* ---------- WebGL ---------- */
+const common=`#version 300 es
+precision highp float;precision highp int;precision highp sampler2D;precision highp sampler2DShadow;
+uniform float T,yaw;uniform mat4 VP,LP;uniform vec3 eye;
+const int NS=${NS},NV=${NV},PET=${PET};
+mat3 ry(){float c=cos(yaw),s=sin(yaw);return mat3(c,0,-s,0,1,0,s,0,c);}
+float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+`;
+const light=`
+uniform sampler2DShadow SH;
+vec3 shade(vec3 pos,vec3 n,float v,float petal,float k,float seed){
+  vec3 V=normalize(eye-pos);if(dot(n,V)<0.)n=-n;
+  vec3 L=normalize(vec3(-.5,.9,.75));
+  vec4 q=LP*vec4(pos+n*.02,1);vec3 c=q.xyz*.5+.5;float sh=0.;
+  for(int i=0;i<4;i++){vec2 d=vec2(float(i&1)-.5,float(i>>1)-.5)*.0032;sh+=texture(SH,vec3(c.xy+d,c.z-.004));}
+  sh*=.25;
+  float df=max(dot(n,L),0.),wr=dot(n,L)*.5+.5,rim=pow(1.-max(dot(n,V),0.),2.5);
+  float ao=petal>.5?mix(.2,1.,smoothstep(.25,1.,v)):.85;
+  float e=(.13+.17*wr+.9*df*sh)*ao+rim*.13*ao;
+  if(petal>.5)e+=smoothstep(.86,1.,v)*(.1+.3*sh);
+  e*=.82+.36*seed;
+  vec3 deep=petal>.5?vec3(.034,.0,.009):vec3(.004,.055,.035);
+  vec3 mid =petal>.5?vec3(.235,.0,.05):vec3(.05,.42,.24);
+  vec3 hi  =petal>.5?vec3(.52,.022,.125):vec3(.30,.82,.52);
+  return e<.5?mix(deep,mid,e*2.):mix(mid,hi,min(e-.5,1.));
+}`;
+const sheetVS=common+`uniform sampler2D GEO;uniform bool shadow;out vec3 P,N;out vec4 I;
+vec4 g(int p,int i,int j){return texelFetch(GEO,ivec2(clamp(j,0,NV-1),p*NS+clamp(i,0,NS-1)),0);}
+void main(){int id=gl_VertexID,j=id%NV,r=id/NV,i=r%NS,p=r/NS;vec4 a=g(p,i,j);mat3 R=ry();
+ P=R*a.xyz;N=R*cross(g(p,i+1,j).xyz-g(p,i-1,j).xyz,g(p,i,j+1).xyz-g(p,i,j-1).xyz);
+ I=vec4(float(j)/float(NV-1),p<PET?1.:0.,float(p)/float(PET-1),a.w);
+ gl_Position=(shadow?LP:VP)*vec4(P,1);}`;
+const sheetFS=common+light+`uniform bool shadow;in vec3 P,N;in vec4 I;out vec4 C;
+void main(){if(T<I.w+1.45+.7*hash(floor(gl_FragCoord.xy/3.)))discard;
+ if(shadow){C=vec4(1);return;}
+ C=vec4(shade(P,normalize(N+1e-6),I.x,I.y,I.z,.5)*.34,1);}`;
+const glyphVS=common+light+`uniform sampler2D GEO;uniform float GS;uniform vec4 BU[6];
+layout(location=0)in vec4 A;layout(location=1)in vec3 B;out vec2 uv;out vec4 col;
+vec4 g(int p,int i,int j){return texelFetch(GEO,ivec2(j,p*NS+i),0);}
+void main(){
+ int p=int(A.x);float as=A.y,av=A.z,bt=0.;
+ if(B.z>1.5){vec4 b=BU[p];p=int(max(b.x,0.));as=clamp(b.y+(as-.5)*.3,0.,1.);av=clamp(b.z+(av-.5)*.3,0.,1.);bt=T-b.w;}
+ float fs=as*float(NS-1),fv=av*float(NV-1);int i=min(int(fs),NS-2),j=min(int(fv),NV-2);fs-=float(i);fv-=float(j);
+ vec4 a=g(p,i,j),b=g(p,i+1,j),c=g(p,i,j+1),d=g(p,i+1,j+1),h=mix(mix(a,b,fs),mix(c,d,fs),fv);
+ mat3 R=ry();vec3 X=normalize(R*mix(b.xyz-a.xyz,d.xyz-c.xyz,fv)+vec3(1e-6,0,0)),Y=R*mix(c.xyz-a.xyz,d.xyz-b.xyz,fs);
+ float pet=p<PET?1.:0.,s=A.w,s2=fract(s*57.31),s3=fract(s*913.7);
+ if(pet<.5){vec3 q=X;X=normalize(Y+vec3(0,1e-6,0));Y=-q;}
+ vec3 n=normalize(cross(X,Y)+1e-7);Y=cross(n,X);
+ vec3 pos=R*h.xyz,V=normalize(eye-pos);float f=dot(n,V)<0.?-1.:1.;
+ float al=1.,fly=0.,sz=B.y*(B.z<.5?GS:1.),glow=1.;
+ if(B.z<.5){                                    // буква летит на своё место
+  float x=clamp((T-h.w-.7*s)/1.5,0.,1.),e=1.-pow(1.-x,3.);fly=1.-e;
+  float an=s2*6.283+fly*3.5,ra=.12+.34*s3;
+  vec3 st=vec3(sin(an)*ra,-1.9+1.3*s2,cos(an)*ra);
+  if(pet<.5)st=vec3(pos.x*.5+(s2-.5)*.5,pos.y-.55-.3*s3,pos.z*.5+(s3-.5)*.5);
+  vec3 m=vec3(sin(an+1.)*ra*.8,pos.y*.6+.1,cos(an+1.)*ra*.8);
+  if(pet<.5)m=mix(st,pos,.5);
+  pos=mix(mix(st,m,e),mix(m,pos,e),e);
+  al=smoothstep(0.,.18,x);glow=mix(1.35,1.,e);
+  if(x<=0.)al=0.;
+ }else if(B.z>1.5){                             // разлёт от касания
+  float x=bt/(1.3+.9*s2);al=x<=0.||x>=1.?0.:smoothstep(1.,.45,x);x=clamp(x,0.,1.);float e=1.-pow(1.-x,2.);
+  pos+=n*f*(.1+.5*s3)*e+vec3((s2-.5)*.7*e,.15*e+.35*x*x,(fract(s*311.)-.5)*.7*e);fly=x;glow=1.7;
+ }else{                                         // часть букв отрывается и улетает
+  float per=5.+4.*s2,ag=T-9.6-per*s3;
+  if(ag<0.)al=0.;ag=mod(max(ag,0.),per);
+  vec3 no=n*f;if(no.y<0.)no.y*=-.5;
+  pos+=no*(.16*ag+.012*ag*ag)+vec3(.13*sin(ag*1.3+s*40.),.05*pow(ag,1.3),.13*cos(ag*1.1+s2*40.))*min(ag,1.);
+  al*=smoothstep(0.,.3,ag)*smoothstep(per*.95,per*.35,ag);fly=min(ag,1.);
+ }
+ col=vec4(shade(pos,n,av,pet,float(p)/float(PET-1),s3)*1.25*glow,al);
+ if(B.z>1.5)col.rgb=mix(vec3(.85,.04,.16),vec3(1.,.42,.52),s3);
+ vec3 cx=normalize(cross(vec3(0,1,0),V)),cy=cross(V,cx);float w=s2*6.283+T*(s-.5)*3.;
+ vec3 rx=cx*cos(w)+cy*sin(w),yy=cy*cos(w)-cx*sin(w);
+ float ff=clamp(fly*3.,0.,1.);if(f<0.){if(pet>.5&&dot(X,cx)>0.)Y=-Y;else X=-X;}X=mix(X,rx,ff);Y=mix(Y,yy,ff);
+ vec2 q=vec2(float(gl_VertexID&1),float(gl_VertexID>>1));
+ pos+=(X*(q.x-.5)+Y*(q.y-.5))*sz*1.25+V*.012;
+ float ch=B.x;uv=(vec2(mod(ch,16.),floor(ch/16.))+vec2(q.x,1.-q.y))/vec2(16.,8.);
+ gl_Position=al<=0.?vec4(2,2,2,1):VP*vec4(pos,1);
+}`;
+const glyphFS=common+`uniform sampler2D AT;in vec2 uv;in vec4 col;out vec4 C;
+void main(){float a=texture(AT,uv,-.6).r*col.a;if(a<.02)discard;C=vec4(col.rgb,min(a*1.25,1.));}`;
+const quadVS=`#version 300 es
+out vec2 u;void main(){u=vec2(gl_VertexID&1,gl_VertexID>>1)*2.;gl_Position=vec4(u*2.-1.,0,1);}`;
+const blurFS=`#version 300 es
+precision highp float;uniform sampler2D S;uniform vec2 d;in vec2 u;out vec4 C;
+void main(){vec3 c=texture(S,u).rgb*.2;float w[4]=float[4](.17,.12,.075,.035);
+for(int i=0;i<4;i++){vec2 q=d*(float(i)*1.6+1.4);c+=(texture(S,u+q).rgb+texture(S,u-q).rgb)*w[i];}C=vec4(c,1);}`;
+const compFS=`#version 300 es
+precision highp float;uniform sampler2D S,B1,B2;uniform vec2 ctr;in vec2 u;out vec4 C;
+void main(){vec3 c=texture(S,u).rgb+texture(B1,u).rgb*.3+texture(B2,u).rgb*.42;
+float r=length((u-ctr)*vec2(1.,1.2));c+=vec3(.022,.004,.010)*smoothstep(.75,0.,r);
+c+=(fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5)-.5)/255.;C=vec4(c,1);}`;
+function prog(v,f){const p=gl.createProgram();for(const [t,s] of [[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);
+  if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(p,h)}
+  gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+  const m={};return{p,u:n=>n in m?m[n]:m[n]=gl.getUniformLocation(p,n)}}
+const pSheet=prog(sheetVS,sheetFS),pGlyph=prog(glyphVS,glyphFS),pBlur=prog(quadVS,blurFS),pComp=prog(quadVS,compFS);
+function tex(unit,filter,wrap=gl.CLAMP_TO_EDGE){const t=gl.createTexture();gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,t);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,filter);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,wrap);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,wrap);return t}
+// 0 — геометрия, 1 — шрифт, 2 — тени, 3.. — послеобработка
+tex(0,gl.NEAREST);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,NV,NP*NS,0,gl.RGBA,gl.FLOAT,G);
+{const c=document.createElement("canvas");c.width=1024;c.height=512;const x=c.getContext("2d");x.fillStyle="#000";x.fillRect(0,0,1024,512);
+ x.fillStyle="#fff";x.textAlign="center";x.textBaseline="middle";x.font='bold 54px Consolas,Menlo,"DejaVu Sans Mono",monospace';
+ chars.forEach((ch,i)=>x.fillText(ch,i%16*64+32,floor(i/16)*64+33,58));
+ tex(1,gl.LINEAR);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,c);gl.generateMipmap(gl.TEXTURE_2D);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR)}
+const SM=1024,shT=tex(2,gl.LINEAR);gl.texImage2D(gl.TEXTURE_2D,0,gl.DEPTH_COMPONENT24,SM,SM,0,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,null);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);
+const shF=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,shF);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,shT,0);gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE);
+const idx=[];for(let p=0;p<NP;p++)for(let i=0;i<NS-1;i++)for(let j=0;j<NV-1;j++){const a=(p*NS+i)*NV+j;idx.push(a,a+1,a+NV,a+1,a+NV+1,a+NV)}
+const vaS=gl.createVertexArray();gl.bindVertexArray(vaS);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(idx),gl.STATIC_DRAW);
+const some=n=>{const a=[];for(let i=0;i<n-1;i+=2)a.push(i);a.push(n-1);return a},LI=some(NS),LJ=some(NV),idL=[];
+for(let p=0;p<NP;p++)for(let i=1;i<LI.length;i++)for(let j=1;j<LJ.length;j++){const a=(p*NS+LI[i-1])*NV,b=(p*NS+LI[i])*NV,u=LJ[j-1],v=LJ[j];idL.push(a+u,a+v,b+u,a+v,b+v,b+u)}
+const vaL=gl.createVertexArray();gl.bindVertexArray(vaL);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(idL),gl.STATIC_DRAW);
+const vaG=gl.createVertexArray();gl.bindVertexArray(vaG);gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(inst),gl.STATIC_DRAW);
+for(const [l,n,of] of [[0,4,0],[1,3,16]]){gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,28,of);gl.vertexAttribDivisor(l,1)}
+const vaQ=gl.createVertexArray();
+let rt=null,quality=1;
+function target(unit,w,h,depth){const t=tex(unit,gl.LINEAR),f=gl.createFramebuffer();gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);let r=null;
+  if(depth){r=gl.createRenderbuffer();gl.bindRenderbuffer(gl.RENDERBUFFER,r);gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT24,w,h);gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,r)}
+  return{t,f,r,w,h,unit}}
+function resize(){const d=min(devicePixelRatio||1,2)*quality,w=max(2,floor(innerWidth*d)),h=max(2,floor(innerHeight*d));
+  if(rt&&cv.width===w&&cv.height===h)return;cv.width=w;cv.height=h;
+  if(rt)for(const x of rt){gl.deleteTexture(x.t);gl.deleteFramebuffer(x.f);if(x.r)gl.deleteRenderbuffer(x.r)}
+  const q=n=>[max(1,w/n|0),max(1,h/n|0)];rt=[target(3,w,h,true),target(4,...q(4)),target(5,...q(4)),target(6,...q(12)),target(7,...q(12))]}
+const mul=(a,b)=>{const r=new Float32Array(16);for(let c=0;c<4;c++)for(let i=0;i<4;i++)for(let k=0;k<4;k++)r[c*4+i]+=a[k*4+i]*b[c*4+k];return r};
+const norm=v=>{const l=hypot(...v);return v.map(x=>x/l)},cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+function look(e,c){const z=norm(e.map((x,i)=>x-c[i])),x=norm(cross([0,1,0],z)),y=cross(z,x);return new Float32Array([x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,e),-dot(y,e),-dot(z,e),1])}
+const LC=[0,-.3,0],LD=norm([-.5,.9,.75]),LP=mul(new Float32Array([1/2.1,0,0,0,0,1/2.1,0,0,0,0,-2/8,0,0,0,-1,1]),look(LC.map((x,i)=>x+LD[i]*4),LC));
+
+/* ---------- панель с кодом ---------- */
+const SECT=[[0,"grow_stem()","растёт стебель",`def grow_stem(t):
+    y = np.linspace(-1.95, 0.03, 90)
+    bend = 0.16 * np.sin(1.1 * y)
+    radius = 0.040 + 0.055 * smooth(-0.22, 0.03, y)
+    return tube(bend, y, radius)`],
+[1.7,"grow_leaves()","распускаются листья",`def grow_leaves(t):
+    u = np.linspace(0, 1, 70)
+    width = 0.27 * np.sin(np.pi * u ** 0.75) ** 0.85
+    up = lift * np.sin(1.9 * u) - 0.62 * u ** 2.6
+    return blade(u, width, up)`],
+[3.1,"grow_petals()","собираются лепестки",`PETALS = 42
+GOLDEN = np.pi * (3 - np.sqrt(5))
+def grow_petals(bloom, t):
+    # лепестки по спирали золотого угла
+    k = np.linspace(0, 1, PETALS)
+    opening = smooth(0.0, 0.55, bloom - 0.45 * (1 - k))
+    lean = lerp(0.02, 0.98, k ** 1.5) * opening
+    cup = 1.45 * np.exp(-v * lerp(15.0, 4.6, k ** 0.8))
+    radius = np.cumsum(np.sin(angle) * step)
+    height = np.cumsum(np.cos(angle) * step)
+    azimuth = turn + s * spread`],
+[7,"bloom()","роза раскрывается",`def bloom(rose, t):
+    # от бутона к цветку
+    opening = 0.16 + 0.37 * smooth(5.6, 11.4, t)
+    breath = 0.012 * np.sin(1.6 * t)
+    rose.petals = grow_petals(opening + breath, t)
+    rose.color = "бордовый"
+    return rose`]],TEND=11;
+const esc=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+const paint=s=>/^\s*#/.test(s)?`<span class="c">${esc(s)}</span>`:esc(s).replace(/("[^"]*"?)|\b(def|return|for|in)\b|\b(\d+\.?\d*)\b/g,(m,a,b,c)=>`<span class="${a?"s":b?"k":"n"}">${m}</span>`);
+let lastTyped="";
+function panel(t){
+  let i=SECT.length-1;while(i&&t<SECT[i][0])i--;
+  const [t0,fn,st,src]=SECT[i],t1=i<SECT.length-1?SECT[i+1][0]:TEND,n=floor(src.length*clamp((t-t0)/(t1-t0-.35))),key=i+":"+n;
+  $("panel").className=t>TEND+.6?"off":"";$("msg").className=t>12.4?"on":"";
+  if(t>TEND+2.5)return;
+  if(key!==lastTyped){lastTyped=key;const base=1+SECT.slice(0,i).reduce((a,x)=>a+x[3].split("\n").length+1,0),L=src.slice(0,n).split("\n");
+    $("fn").textContent=fn;$("stat").textContent="● "+st;
+    $("lines").innerHTML=L.map((l,j)=>`<div class="l${j===L.length-1?" cur":""}"><i>${base+j}</i>${paint(l)}</div>`).join("")}
+  const f=clamp(t/TEND),b=floor(f*22);$("bar").textContent="["+"#".repeat(b)+"-".repeat(22-b)+"]";
+  $("cnt").textContent=floor(HOME*smooth(0,6.8,t)).toLocaleString("ru")+" символов";
+}
+
+/* ---------- управление: потрогать лепесток, повернуть, приблизить ---------- */
+let yawU=0,pitU=0,zoom=1,vel=0,view=null,grab=null,hover=-1,hoverT=0;const pts=new Map();let pinch=0;
+const scr=new Float32Array(NP*NS*NV*3);
+function pick(mx,my){                                       // какая поверхность под курсором; лепесток или null
+  if(!view||T0<7)return null;
+  const M=view.VP,c=cos(view.yaw),s=sin(view.yaw),W=innerWidth,H=innerHeight;
+  for(let a=0,b=0;a<G.length;a+=4,b+=3){const x=c*G[a]+s*G[a+2],y=G[a+1],z=c*G[a+2]-s*G[a],w=M[3]*x+M[7]*y+M[11]*z+M[15];
+    scr[b]=((M[0]*x+M[4]*y+M[8]*z+M[12])/w+1)*W/2-mx;scr[b+1]=(1-(M[1]*x+M[5]*y+M[9]*z+M[13])/w)*H/2-my;scr[b+2]=w}
+  let best=null,bw=1e9;
+  const tri=(a,b,d,p,i,j)=>{const ax=scr[a],ay=scr[a+1],bx=scr[b],by=scr[b+1],dx=scr[d],dy=scr[d+1],
+    u=bx*dy-by*dx,v=dx*ay-dy*ax,w=ax*by-ay*bx;if((u<0||v<0||w<0)&&(u>0||v>0||w>0))return;const S=u+v+w;if(!S)return;
+    const z=(u*scr[a+2]+v*scr[b+2]+w*scr[d+2])/S;if(z<bw){bw=z;best=[p,i/(NS-1),j/(NV-1)]}};
+  for(let p=0;p<NP;p++)for(let i=0;i<NS-1;i++)for(let j=0;j<NV-1;j++){const a=((p*NS+i)*NV+j)*3,b=a+3,d=a+NV*3;tri(a,b,d,p,i,j);tri(b,d+3,d,p,i,j)}
+  return best&&best[0]<SEP&&best[0]!==STEM?best:null}
+const near=(p,q)=>p>=PET||q>=PET?0:pow(max(0,cos((p-q)*GOLD)),3)*.8*exp(-abs(p-q)/5);   // насколько сосед поддаётся вместе с лепестком
+function springs(dt){
+  for(let n=max(1,Math.ceil(dt*120)),h=dt/n;n>0;n--)for(let q=0;q<SEP;q++){
+    let tb=0,tt=0,k=70,c=5;
+    if(grab){const w=q===grab.p?1:near(grab.p,q);tb=grab.b*w;tt=grab.t*w;if(w>.05){k=170;c=20}}
+    bendU[q]+=((tb-bend[q])*k-bendU[q]*c)*h;bend[q]+=bendU[q]*h;
+    twistU[q]+=((tt-twist[q])*k-twistU[q]*c)*h;twist[q]+=twistU[q]*h}}
+function poke(p,f){if(p>=PET){bendU[p]-=f*.6;twistU[p]+=f*.5;return}for(let q=0;q<PET;q++)bendU[q]+=f*(q===p?1:near(p,q))}
+function pull(e){                                            // движение руки → изгиб наружу/внутрь и в сторону
+  if(grab.p>=PET){                                          // лист: вверх-вниз и вокруг стебля
+    const {el,sc,yaw}=view,A=[1.3,-1.25,.7][grab.p-LEAF]+yaw,dx=(e.clientX-grab.x)/sc,dy=(e.clientY-grab.y)/sc;
+    grab.b=clamp(-dy/max(.4,cos(el))*1.5,-.8,.3);grab.t=clamp((dx*cos(A)-dy*sin(A)*sin(el))*1.6,-.7,.7);return}
+  const {el,sc,yaw}=view,A=grab.p*GOLD+(grab.s*2-1)*.8+yaw,dx=(e.clientX-grab.x)/sc,dy=(e.clientY-grab.y)/sc,k=grab.p/(PET-1),
+    ox=sin(A),oy=cos(A)*sin(el)+.5*cos(el),tx=cos(A),ty=-sin(A)*sin(el);
+  grab.b=clamp((dx*ox+dy*oy)*2.6,-.6,lerp(1.35,.85,k));grab.t=clamp((dx*tx+dy*ty)*1.2,-.5,.5)}
+cv.onpointerdown=e=>{try{cv.setPointerCapture(e.pointerId)}catch{}pts.set(e.pointerId,[e.clientX,e.clientY]);pinch=0;grab=null;
+  if(pts.size===1){vel=0;const h=pick(e.clientX,e.clientY);if(h){grab={id:e.pointerId,p:h[0],s:h[1],v:h[2],x:e.clientX,y:e.clientY,b:0,t:0,far:0,at:performance.now()};$("hint").className="off"}}};
+cv.onpointermove=e=>{const p=pts.get(e.pointerId);
+  if(!p){if(e.pointerType==="mouse"&&e.timeStamp-hoverT>60){hoverT=e.timeStamp;const h=pick(e.clientX,e.clientY),n=h?h[0]:-1;
+      cv.style.cursor=h?"pointer":"";if(h&&n!==hover)poke(n,.5);hover=n}return}
+  const dx=e.clientX-p[0],dy=e.clientY-p[1];p[0]=e.clientX;p[1]=e.clientY;
+  if(grab){grab.far=max(grab.far,hypot(e.clientX-grab.x,e.clientY-grab.y));pull(e);return}
+  const n=pts.size;yawU+=dx*.006/n;vel=n===1?clamp(dx*.006,-.035,.035):0;pitU=clamp(pitU+dy*.004/n,-.5,.75);
+  if(n>1){const [a,b]=[...pts.values()],d=hypot(a[0]-b[0],a[1]-b[1]);if(pinch)zoom=clamp(zoom*d/pinch,.7,5);pinch=d}};
+cv.onpointerup=cv.onpointercancel=e=>{pts.delete(e.pointerId);pinch=0;
+  if(grab&&grab.id===e.pointerId){const g=grab;grab=null;
+    if(e.type==="pointerup"&&g.far<8&&performance.now()-g.at<450){poke(g.p,4);burst.set([g.p,g.s,g.v,T0],slot*4);slot=(slot+1)%SLOTS}}};
+cv.onwheel=e=>{e.preventDefault();zoom=clamp(zoom*exp(-e.deltaY*.0012),.7,5)};
+
+/* ---------- кадр ---------- */
+let msgW=0,msgH0=0,msgH=0;
+function draw(t){
+  const [part,q0,lite,shN,poN]=TIERS[tier],sheetN=lite?idL.length:idx.length;quality=q0;frame++;
+  resize();panel(t);
+  if(frame%poN===0||frame<3){pose(t);gl.activeTexture(gl.TEXTURE0);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,NV,NP*NS,gl.RGBA,gl.FLOAT,G)}
+  const W=innerWidth,H=innerHeight,wide=W>=900&&W>=H,m=smooth(TEND+.4,TEND+3,t);
+  if(msgW!==W||msgH0!==H){msgW=W;msgH0=H;msgH=H-$("msg").offsetTop+14}
+  const pw=wide?min(W*.4,600):0,ph=wide?0:max(190,H*.3);
+  const x0=lerp(pw,0,m),y1=lerp(H-ph,H-max(120,H*.15,min(msgH,H*.45)),m),cx=(x0+W)/2,cy=y1/2;
+  const sc=min((W-x0)/2.4,y1/(3.15+1.1*max(0,-pitU)))*zoom,D=7,el=clamp(.47+pitU,-.05,1.3),C=[0,-.27+.35*clamp(zoom-1),0];
+  const E=[0,C[1]+D*sin(el),D*cos(el)];
+  const n=1,f=20,Pm=new Float32Array([2*sc*D/W,0,0,0,0,2*sc*D/H,0,0,-(2*cx/W-1),-(1-2*cy/H),-(f+n)/(f-n),-1,0,0,-2*f*n/(f-n),0]);
+  const VP=mul(Pm,look(E,C)),yaw=yawU+.22*sin(.25*t)+.35*smooth(5,11,t);view={VP,yaw,el,sc};
+  const com=p=>{gl.useProgram(p.p);gl.uniform1f(p.u("T"),t);gl.uniform1f(p.u("yaw"),yaw);gl.uniformMatrix4fv(p.u("VP"),false,VP);gl.uniformMatrix4fv(p.u("LP"),false,LP);gl.uniform3fv(p.u("eye"),E);
+    gl.uniform1i(p.u("GEO"),0);gl.uniform1i(p.u("AT"),1);gl.uniform1i(p.u("SH"),2)};
+  gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.disable(gl.BLEND);gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,2);
+  gl.bindVertexArray(lite?vaL:vaS);com(pSheet);
+  // тени: на время записи карта глубины не должна быть привязана для чтения
+  if(frame%shN===0||frame<3){gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,dummy);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,shF);gl.viewport(0,0,SM,SM);gl.clear(gl.DEPTH_BUFFER_BIT);gl.uniform1i(pSheet.u("shadow"),1);gl.drawElements(gl.TRIANGLES,sheetN,gl.UNSIGNED_INT,0);
+  gl.bindTexture(gl.TEXTURE_2D,shT)}
+  gl.bindFramebuffer(gl.FRAMEBUFFER,rt[0].f);gl.viewport(0,0,cv.width,cv.height);gl.clearColor(.008,.005,.012,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.uniform1i(pSheet.u("shadow"),0);gl.drawElements(gl.TRIANGLES,sheetN,gl.UNSIGNED_INT,0);
+  gl.disable(gl.POLYGON_OFFSET_FILL);gl.depthMask(false);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  gl.bindVertexArray(vaG);com(pGlyph);gl.uniform4fv(pGlyph.u("BU"),burst);gl.uniform1f(pGlyph.u("GS"),Math.pow(part,-.42));gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,DRIFT+floor(HOME*part));
+  gl.disable(gl.BLEND);gl.disable(gl.DEPTH_TEST);gl.bindVertexArray(vaQ);gl.useProgram(pBlur.p);
+  for(const [s,d,h] of [[0,1,1],[1,2,0],[2,1,1],[1,2,0],[2,3,1],[3,4,0],[4,3,1],[3,4,0]]){const a=rt[s],b=rt[d];gl.bindFramebuffer(gl.FRAMEBUFFER,b.f);gl.viewport(0,0,b.w,b.h);
+    gl.uniform1i(pBlur.u("S"),a.unit);gl.uniform2f(pBlur.u("d"),h/b.w,(1-h)/b.h);gl.drawArrays(gl.TRIANGLES,0,3)}
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,cv.width,cv.height);gl.useProgram(pComp.p);
+  gl.uniform1i(pComp.u("S"),3);gl.uniform1i(pComp.u("B1"),5);gl.uniform1i(pComp.u("B2"),7);gl.uniform2f(pComp.u("ctr"),cx/W,1-cy/H+.1);gl.drawArrays(gl.TRIANGLES,0,3);
+}
+const dummy=tex(2,gl.LINEAR);gl.texImage2D(gl.TEXTURE_2D,0,gl.DEPTH_COMPONENT24,1,1,0,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,null);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);
+let T0=-.6,last=0,acc=0,cnt=0;
+{const e=gl.getExtension("WEBGL_debug_renderer_info"),r=e?gl.getParameter(e.UNMASKED_RENDERER_WEBGL):"";if(/basic render|swiftshader|llvmpipe|software/i.test(r))tier=2}
+$("again").onclick=()=>{T0=-.6;grab=null;burst.fill(-100);for(const a of [bend,bendU,twist,twistU])a.fill(0);yawU=pitU=vel=0;zoom=1;lastTyped=""};
+function loop(now){const dt=min((now-last)/1000,.1);last=now;T0+=dt;
+  if(!pts.size){yawU+=vel;vel*=.95}
+  if(dt<.1){acc+=dt;cnt++}                               // устройство не успевает — сразу облегчаем картинку
+  if(cnt>=24){if(acc/cnt>.024&&tier<TIERS.length-1)tier++;acc=cnt=0}
+  springs(dt);draw(T0);window.ok=1;requestAnimationFrame(loop)}
+const fix=/t=([\d.]+)/.exec(location.hash);
+if(fix)draw(+fix[1]);else requestAnimationFrame(n=>{last=n;loop(n)});
+</script>
+</body>
+</html>
